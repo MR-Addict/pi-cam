@@ -3,7 +3,7 @@ OUT := out
 UPX ?= upx
 UPX_FLAGS ?= --best --lzma
 
-.PHONY: build web-build build-local build-linux test vet verify clean
+.PHONY: build web-build build-local build-linux vet clean
 
 build: web-build build-local build-linux
 
@@ -22,13 +22,8 @@ build-linux: web-build
 	@command -v $(UPX) >/dev/null 2>&1 || { echo "upx not found; install it first (e.g. brew install upx)" >&2; exit 1; }
 	$(UPX) $(UPX_FLAGS) -q $(OUT)/pi-cam-linux-arm64
 
-test: web-build
-	go test ./...
-
 vet:
 	go vet ./...
-
-verify: test vet build
 
 clean:
 	rm -f $(OUT)/pi-cam $(OUT)/pi-cam-linux-arm64

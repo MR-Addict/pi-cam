@@ -1,10 +1,8 @@
-# pi-cam configuration (example).
-# deploy/install.sh renders the real file into /etc/pi-cam/config.yaml.
+# 由 deploy/install.sh 填充 users 后安装到 /etc/pi-cam/config.yaml。
 
 listen: ":8080"
 session_ttl: 168h
 
-# All users have the same permissions. Generated from out/deploy/credentials.txt.
 users:
 __PI_CAM_USERS__
 

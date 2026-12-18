@@ -70,50 +70,6 @@ if [ -z "$ADDRESS" ]; then
 fi
 
 # credentials.txt: one user per line, "username=password"; '#' comments are ignored.
-# Older single-user files (username= / password=) are migrated automatically.
-if [ -f "$CRED_FILE" ] && grep -q '^username=' "$CRED_FILE"; then
-  old_user="$(sed -n 's/^username=//p' "$CRED_FILE" | head -1)"
-  old_pass="$(sed -n 's/^password=//p' "$CRED_FILE" | head -1)"
-  umask 077
-  {
-    echo "# 每行一个用户：用户名=密码；修改后重新运行 deploy/install.sh 生效。"
-    printf '%s=%s\n' "$old_user" "$old_pass"
-  } >"${CRED_FILE}.new"
-  mv "${CRED_FILE}.new" "$CRED_FILE"
-  umask 022
-fi
-
-# Optional single-user override: PI_CAM_USER (default admin) + PI_CAM_PASSWORD adds or updates that user.
-if [ -n "${PI_CAM_PASSWORD:-}" ]; then
-  env_user="${PI_CAM_USER:-admin}"
-  if ! printf '%s' "$env_user" | grep -Eq '^[A-Za-z0-9_-]+$'; then
-    echo "用户名只能包含字母、数字、下划线和连字符" >&2
-    exit 1
-  fi
-  tmp_creds="$(mktemp "${TMPDIR:-/tmp}/pi-cam-creds.XXXXXX")"
-  if [ -f "$CRED_FILE" ]; then
-    awk -v u="$env_user" -v p="$PI_CAM_PASSWORD" '
-      /^#/ { print; next }
-      {
-        idx = index($0, "=")
-        if (idx > 0) {
-          name = substr($0, 1, idx - 1)
-          if (name == u) {
-            if (!done) { print u "=" p; done = 1 }
-            next
-          }
-        }
-        print
-      }
-      END { if (!done) print u "=" p }
-    ' "$CRED_FILE" >"$tmp_creds"
-  else
-    printf '# 每行一个用户：用户名=密码；修改后重新运行 deploy/install.sh 生效。\n%s=%s\n' "$env_user" "$PI_CAM_PASSWORD" >"$tmp_creds"
-  fi
-  mv "$tmp_creds" "$CRED_FILE"
-  unset env_user tmp_creds
-fi
-
 if [ ! -f "$CRED_FILE" ]; then
   if remote "test -f /etc/pi-cam/config.yaml"; then
     echo "远程已有配置，但本机缺少 ${CRED_FILE}；请创建该文件（每行 用户名=密码）后重跑。" >&2

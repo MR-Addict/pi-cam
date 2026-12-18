@@ -1,6 +1,4 @@
-# MediaMTX configuration for pi-cam (example).
-# deploy/install.sh fills in the users section and installs /etc/mediamtx/mediamtx.yml.
-# Only the RTSP read port, WebRTC ICE UDP port and loopback listeners are exposed.
+# 由 deploy/install.sh 填充用户后安装到 /etc/mediamtx/mediamtx.yml。
 
 logLevel: info
 logDestinations: [stdout]
@@ -13,7 +11,7 @@ udpMaxPayloadSize: 1452
 
 authMethod: internal
 authInternalUsers:
-  # Localhost is trusted: pi-cam proxies WHEP/HLS and reads the control API from 127.0.0.1.
+  # 本机回环免密只读，供 pi-cam 反代与状态查询。
   - user: any
     pass:
     ips: ["127.0.0.1/32", "::1/128"]
@@ -22,10 +20,8 @@ authInternalUsers:
         path: cam
       - action: api
         path:
-  # All configured users share the same read-only permissions on cam.
 __MEDIAMTX_USERS__
 
-# Control API is loopback-only and used by pi-cam for online status and reader counts.
 api: true
 apiAddress: 127.0.0.1:9997
 metrics: false
