@@ -41,7 +41,11 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
-	authManager := auth.New(cfg.Username, cfg.PasswordHash, cfg.SessionTTL.Duration)
+	users := make(map[string]string, len(cfg.Users))
+	for _, user := range cfg.Users {
+		users[user.Username] = user.PasswordHash
+	}
+	authManager := auth.New(users, cfg.SessionTTL.Duration)
 	mtxClient := camera.NewClient(cfg.Upstream.API)
 	web, err := server.New(cfg, authManager, mtxClient, webui.FS())
 	if err != nil {

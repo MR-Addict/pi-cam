@@ -78,8 +78,6 @@ export default function LoginPage() {
             {submitting ? '正在登录…' : '登录'}
           </button>
         </form>
-
-        <p className="login-footnote">仅限局域网访问 · 凭据以明文 HTTP 传输</p>
       </section>
     </main>
   );

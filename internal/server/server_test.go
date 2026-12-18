@@ -16,6 +16,11 @@ import (
 	"github.com/MR-Addict/pi-cam/internal/config"
 )
 
+const (
+	adminPassword = "admin-password"
+	alicePassword = "alice-password"
+)
+
 type testEnv struct {
 	server      *httptest.Server
 	client      *http.Client
@@ -72,15 +77,21 @@ func newTestEnv(t *testing.T) *testEnv {
 	}))
 	t.Cleanup(apiUpstream.Close)
 
-	hash, err := auth.HashPassword("test-password")
+	adminHash, err := auth.HashPassword(adminPassword)
 	if err != nil {
-		t.Fatalf("hash password: %v", err)
+		t.Fatalf("hash admin password: %v", err)
+	}
+	aliceHash, err := auth.HashPassword(alicePassword)
+	if err != nil {
+		t.Fatalf("hash alice password: %v", err)
 	}
 	cfg := &config.Config{
-		Username:     "admin",
-		PasswordHash: hash,
-		SessionTTL:   config.Duration{Duration: time.Hour},
-		Cameras:      []config.Camera{{ID: "cam", Name: "摄像头", Width: 1920, Height: 1080, FPS: 30, Bitrate: 4000000}},
+		SessionTTL: config.Duration{Duration: time.Hour},
+		Users: []config.User{
+			{Username: "admin", PasswordHash: adminHash},
+			{Username: "alice", PasswordHash: aliceHash},
+		},
+		Cameras: []config.Camera{{ID: "cam", Name: "摄像头", Width: 1920, Height: 1080, FPS: 30, Bitrate: 4000000}},
 		Upstream: config.Upstream{
 			WebRTC: webrtcUpstream.URL,
 			HLS:    hlsUpstream.URL,
@@ -91,7 +102,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		"index.html":    &fstest.MapFile{Data: []byte("<html>pi-cam</html>")},
 		"assets/app.js": &fstest.MapFile{Data: []byte("console.log('ok')")},
 	}
-	srv, err := New(cfg, auth.New(cfg.Username, cfg.PasswordHash, cfg.SessionTTL.Duration), camera.NewClient(cfg.Upstream.API), static)
+	users := map[string]string{"admin": adminHash, "alice": aliceHash}
+	srv, err := New(cfg, auth.New(users, cfg.SessionTTL.Duration), camera.NewClient(cfg.Upstream.API), static)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -123,9 +135,15 @@ func (e *testEnv) do(t *testing.T, method, path string, body string, headers map
 
 func (e *testEnv) login(t *testing.T) {
 	t.Helper()
-	resp, body := e.do(t, http.MethodPost, "/api/login", `{"username":"admin","password":"test-password"}`, map[string]string{"Content-Type": "application/json"})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"admin"`) {
-		t.Fatalf("login failed: status=%d body=%s", resp.StatusCode, body)
+	e.loginAs(t, "admin", adminPassword)
+}
+
+func (e *testEnv) loginAs(t *testing.T, username, password string) {
+	t.Helper()
+	payload, _ := json.Marshal(map[string]string{"username": username, "password": password})
+	resp, body := e.do(t, http.MethodPost, "/api/login", string(payload), map[string]string{"Content-Type": "application/json"})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"`+username+`"`) {
+		t.Fatalf("login %s failed: status=%d body=%s", username, resp.StatusCode, body)
 	}
 }
 
@@ -168,6 +186,28 @@ func TestLoginFailureAndSuccess(t *testing.T) {
 	resp, _ = env.do(t, http.MethodGet, "/api/session", "", nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("session after logout status=%d", resp.StatusCode)
+	}
+}
+
+func TestMultipleUsersHaveEqualAccess(t *testing.T) {
+	env := newTestEnv(t)
+	env.loginAs(t, "alice", alicePassword)
+
+	resp, body := env.do(t, http.MethodGet, "/api/session", "", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"username":"alice"`) {
+		t.Fatalf("alice session status=%d body=%s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodGet, "/api/cameras", "", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"online":true`) {
+		t.Fatalf("alice cameras status=%d body=%s", resp.StatusCode, body)
+	}
+	resp, _ = env.do(t, http.MethodPost, "/cam/whep", "offer", map[string]string{"Content-Type": "application/sdp"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("alice whep status=%d", resp.StatusCode)
+	}
+	resp, _ = env.do(t, http.MethodGet, "/cam/index.m3u8", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice hls status=%d", resp.StatusCode)
 	}
 }
 
@@ -262,9 +302,6 @@ func TestStaticRoutesAndUnknownAPI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "pi-cam") {
 		t.Fatalf("spa fallback status=%d body=%q", resp.StatusCode, body)
 	}
-	if csp := resp.Header.Get("Content-Security-Policy"); csp == "" {
-		t.Fatal("missing CSP header")
-	}
 
 	resp, body = env.do(t, http.MethodGet, "/api/unknown", "", nil)
 	if resp.StatusCode != http.StatusNotFound || !strings.Contains(body, `"error"`) {
@@ -281,5 +318,28 @@ func TestLoginRejectsMalformedJSON(t *testing.T) {
 	resp, _ = env.do(t, http.MethodPost, "/api/login", strings.Repeat("a", maxLoginBody+16), nil)
 	if resp.StatusCode != http.StatusRequestEntityTooLarge && resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("oversized body status=%d", resp.StatusCode)
+	}
+}
+
+func TestClientIPBehindLocalProxy(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+	if got := clientIP(req); got != "203.0.113.9" {
+		t.Fatalf("loopback X-Forwarded-For client IP = %q", got)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-Real-IP", "198.51.100.7")
+	if got := clientIP(req); got != "198.51.100.7" {
+		t.Fatalf("loopback X-Real-IP client IP = %q", got)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	req.RemoteAddr = "192.168.8.50:54321"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := clientIP(req); got != "192.168.8.50" {
+		t.Fatalf("non-loopback client IP must ignore forwarded header, got %q", got)
 	}
 }

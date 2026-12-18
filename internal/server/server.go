@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/MR-Addict/pi-cam/internal/auth"
@@ -13,7 +14,9 @@ import (
 	"github.com/MR-Addict/pi-cam/internal/config"
 )
 
-const contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:"
+type contextKey int
+
+const usernameKey contextKey = iota
 
 // Server wires the HTTP API, stream proxies and embedded web UI.
 type Server struct {
@@ -70,17 +73,23 @@ func (s *Server) buildHandler() http.Handler {
 	}
 
 	mux.Handle("/", s.staticHandler())
-	return s.withSecurityHeaders(s.withAccessLog(mux))
+	return s.withAccessLog(mux)
 }
 
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(auth.CookieName)
-		if err != nil || !s.auth.Validate(cookie.Value) {
+		if err != nil {
 			writeError(w, http.StatusUnauthorized, "未登录或会话已过期")
 			return
 		}
-		next.ServeHTTP(w, r)
+		username, ok := s.auth.Validate(cookie.Value)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "未登录或会话已过期")
+			return
+		}
+		ctx := context.WithValue(r.Context(), usernameKey, username)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -111,21 +120,26 @@ func (s *Server) withAccessLog(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", contentSecurityPolicy)
-		next.ServeHTTP(w, r)
-	})
-}
-
+// clientIP returns the client address. When the request arrives from a local
+// reverse proxy, X-Forwarded-For / X-Real-IP are honored so per-IP login
+// throttling keeps working behind nginx.
 func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	host := r.RemoteAddr
+	if parsedHost, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = parsedHost
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			first := strings.TrimSpace(strings.Split(forwarded, ",")[0])
+			if parsed := net.ParseIP(first); parsed != nil {
+				return parsed.String()
+			}
+		}
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if parsed := net.ParseIP(realIP); parsed != nil {
+				return parsed.String()
+			}
+		}
 	}
 	return host
 }

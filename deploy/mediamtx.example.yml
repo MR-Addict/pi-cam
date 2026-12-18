@@ -1,6 +1,6 @@
 # MediaMTX configuration for pi-cam (example).
-# deploy/install.sh fills in the password hash and installs /etc/mediamtx/mediamtx.yml.
-# Only the RTSP read port, WebRTC ICE UDP port and the pi-cam loopback are exposed.
+# deploy/install.sh fills in the users section and installs /etc/mediamtx/mediamtx.yml.
+# Only the RTSP read port, WebRTC ICE UDP port and loopback listeners are exposed.
 
 logLevel: info
 logDestinations: [stdout]
@@ -22,13 +22,8 @@ authInternalUsers:
         path: cam
       - action: api
         path:
-  # Remote RTSP readers (VLC, ffplay, recorders) authenticate with this account.
-  - user: viewer
-    pass: "__MEDIAMTX_PASSWORD_HASH__"
-    ips: []
-    permissions:
-      - action: read
-        path: cam
+  # All configured users share the same read-only permissions on cam.
+__MEDIAMTX_USERS__
 
 # Control API is loopback-only and used by pi-cam for online status and reader counts.
 api: true

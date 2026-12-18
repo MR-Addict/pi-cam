@@ -257,13 +257,6 @@ input {
   font-size: 13px;
 }
 
-.login-footnote {
-  margin: 20px 0 0;
-  text-align: center;
-  color: var(--text-faint);
-  font-size: 12px;
-}
-
 /* ---------- App shell ---------- */
 
 .app-shell {

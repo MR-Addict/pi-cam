@@ -63,49 +63,130 @@ upx -t -q "$PACKED_MEDIAMTX" >/dev/null
 echo "==> 构建 pi-cam（前端 + 本机/arm64 二进制）"
 make build
 
-USERNAME="${PI_CAM_USER:-}"
-PASSWORD="${PI_CAM_PASSWORD:-}"
-if [ -z "$USERNAME" ] && [ -f "$CRED_FILE" ]; then
-  USERNAME="$(sed -n 's/^username=//p' "$CRED_FILE" | head -1)"
-fi
-if [ -z "$PASSWORD" ] && [ -f "$CRED_FILE" ]; then
-  PASSWORD="$(sed -n 's/^password=//p' "$CRED_FILE" | head -1)"
-fi
-if [ -z "$USERNAME" ]; then USERNAME="admin"; fi
-if ! printf '%s' "$USERNAME" | grep -Eq '^[A-Za-z0-9_-]+$'; then
-  echo "用户名只能包含字母、数字、下划线和连字符" >&2
-  exit 1
-fi
-if [ -z "$PASSWORD" ]; then
-  if remote "test -f /etc/pi-cam/config.yaml"; then
-    echo "远程已有配置，但本机 ${CRED_FILE} 中没有现有密码；请通过 PI_CAM_PASSWORD 指定后重跑。" >&2
-    exit 1
-  fi
-  PASSWORD="$(openssl rand -base64 24 | tr '+/' '-_' | tr -d '=' | cut -c1-20)"
-fi
-
 ADDRESS="$(remote "hostname -I | awk '{print \$1}'")"
 if [ -z "$ADDRESS" ]; then
   echo "无法获取 rpi 的 IP 地址" >&2
   exit 1
 fi
 
-umask 077
-cat >"$CRED_FILE" <<EOF
-username=${USERNAME}
-password=${PASSWORD}
-url=http://${ADDRESS}:8080/
-rtsp=rtsp://${ADDRESS}:8554/cam
-EOF
-umask 022
+# credentials.txt: one user per line, "username=password"; '#' comments are ignored.
+# Older single-user files (username= / password=) are migrated automatically.
+if [ -f "$CRED_FILE" ] && grep -q '^username=' "$CRED_FILE"; then
+  old_user="$(sed -n 's/^username=//p' "$CRED_FILE" | head -1)"
+  old_pass="$(sed -n 's/^password=//p' "$CRED_FILE" | head -1)"
+  umask 077
+  {
+    echo "# 每行一个用户：用户名=密码；修改后重新运行 deploy/install.sh 生效。"
+    printf '%s=%s\n' "$old_user" "$old_pass"
+  } >"${CRED_FILE}.new"
+  mv "${CRED_FILE}.new" "$CRED_FILE"
+  umask 022
+fi
+
+# Optional single-user override: PI_CAM_USER (default admin) + PI_CAM_PASSWORD adds or updates that user.
+if [ -n "${PI_CAM_PASSWORD:-}" ]; then
+  env_user="${PI_CAM_USER:-admin}"
+  if ! printf '%s' "$env_user" | grep -Eq '^[A-Za-z0-9_-]+$'; then
+    echo "用户名只能包含字母、数字、下划线和连字符" >&2
+    exit 1
+  fi
+  tmp_creds="$(mktemp "${TMPDIR:-/tmp}/pi-cam-creds.XXXXXX")"
+  if [ -f "$CRED_FILE" ]; then
+    awk -v u="$env_user" -v p="$PI_CAM_PASSWORD" '
+      /^#/ { print; next }
+      {
+        idx = index($0, "=")
+        if (idx > 0) {
+          name = substr($0, 1, idx - 1)
+          if (name == u) {
+            if (!done) { print u "=" p; done = 1 }
+            next
+          }
+        }
+        print
+      }
+      END { if (!done) print u "=" p }
+    ' "$CRED_FILE" >"$tmp_creds"
+  else
+    printf '# 每行一个用户：用户名=密码；修改后重新运行 deploy/install.sh 生效。\n%s=%s\n' "$env_user" "$PI_CAM_PASSWORD" >"$tmp_creds"
+  fi
+  mv "$tmp_creds" "$CRED_FILE"
+  unset env_user tmp_creds
+fi
+
+if [ ! -f "$CRED_FILE" ]; then
+  if remote "test -f /etc/pi-cam/config.yaml"; then
+    echo "远程已有配置，但本机缺少 ${CRED_FILE}；请创建该文件（每行 用户名=密码）后重跑。" >&2
+    exit 1
+  fi
+  GENERATED_PASSWORD="$(openssl rand -base64 24 | tr '+/' '-_' | tr -d '=' | cut -c1-20)"
+  umask 077
+  {
+    echo "# 每行一个用户：用户名=密码；修改后重新运行 deploy/install.sh 生效。"
+    printf 'admin=%s\n' "$GENERATED_PASSWORD"
+  } >"$CRED_FILE"
+  umask 022
+  unset GENERATED_PASSWORD
+fi
+chmod 600 "$CRED_FILE" 2>/dev/null || true
 
 echo "==> 渲染配置"
-PI_CAM_HASH="$(printf '%s' "$PASSWORD" | out/pi-cam hash-password)"
-MEDIAMTX_HASH="sha256:$(printf '%s' "$PASSWORD" | openssl dgst -sha256 -binary | openssl base64)"
-sed -e "s|__PI_CAM_USERNAME__|${USERNAME}|g" -e "s|__PI_CAM_PASSWORD_HASH__|${PI_CAM_HASH}|g" \
-  deploy/config.example.yaml >"${DEPLOY_DIR}/rendered/pi-cam.yaml"
-sed -e "s|__MEDIAMTX_PASSWORD_HASH__|${MEDIAMTX_HASH}|g" \
-  deploy/mediamtx.example.yml >"${DEPLOY_DIR}/rendered/mediamtx.yml"
+SEEN_USERS="${DEPLOY_DIR}/rendered/users.names"
+PI_CAM_USERS_YAML="${DEPLOY_DIR}/rendered/pi-cam-users.yaml"
+MTX_USERS_YAML="${DEPLOY_DIR}/rendered/mediamtx-users.yaml"
+: >"$SEEN_USERS"
+: >"$PI_CAM_USERS_YAML"
+: >"$MTX_USERS_YAML"
+while IFS= read -r cred_line || [ -n "$cred_line" ]; do
+  cred_line="${cred_line%$'\r'}"
+  case "$cred_line" in
+    ''|'#'*) continue ;;
+  esac
+  case "$cred_line" in
+    *=*) ;;
+    *)
+      echo "凭据格式错误，应为 用户名=密码" >&2
+      exit 1
+      ;;
+  esac
+  cred_user="${cred_line%%=*}"
+  cred_pass="${cred_line#*=}"
+  if ! printf '%s' "$cred_user" | grep -Eq '^[A-Za-z0-9_-]+$'; then
+    echo "用户名不合法：${cred_user}" >&2
+    exit 1
+  fi
+  if [ -z "$cred_pass" ]; then
+    echo "用户 ${cred_user} 的密码为空" >&2
+    exit 1
+  fi
+  if grep -qx "$cred_user" "$SEEN_USERS"; then
+    echo "用户名重复：${cred_user}" >&2
+    exit 1
+  fi
+  printf '%s\n' "$cred_user" >>"$SEEN_USERS"
+  pi_hash="$(printf '%s' "$cred_pass" | out/pi-cam hash-password)"
+  mtx_hash="sha256:$(printf '%s' "$cred_pass" | openssl dgst -sha256 -binary | openssl base64)"
+  printf '  - username: "%s"\n    password_hash: "%s"\n' "$cred_user" "$pi_hash" >>"$PI_CAM_USERS_YAML"
+  printf '  - user: "%s"\n    pass: "%s"\n    ips: []\n    permissions:\n      - action: read\n        path: cam\n' "$cred_user" "$mtx_hash" >>"$MTX_USERS_YAML"
+done <"$CRED_FILE"
+if [ ! -s "$SEEN_USERS" ]; then
+  echo "${CRED_FILE} 中至少需要一个用户" >&2
+  exit 1
+fi
+unset cred_line cred_user cred_pass pi_hash mtx_hash
+
+awk -v repl="$PI_CAM_USERS_YAML" '
+  $0 == "__PI_CAM_USERS__" { while ((getline line < repl) > 0) print line; close(repl); next }
+  { print }
+' deploy/config.example.yaml >"${DEPLOY_DIR}/rendered/pi-cam.yaml"
+awk -v repl="$MTX_USERS_YAML" '
+  $0 == "__MEDIAMTX_USERS__" { while ((getline line < repl) > 0) print line; close(repl); next }
+  { print }
+' deploy/mediamtx.example.yml >"${DEPLOY_DIR}/rendered/mediamtx.yml"
+if grep -Eq '__PI_CAM_USERS__|__MEDIAMTX_USERS__' "${DEPLOY_DIR}/rendered/pi-cam.yaml" "${DEPLOY_DIR}/rendered/mediamtx.yml"; then
+  echo "配置模板占位符替换失败" >&2
+  exit 1
+fi
 
 echo "==> 上传到 ${HOST}"
 remote "rm -rf /tmp/pi-cam-deploy && mkdir -p /tmp/pi-cam-deploy && chmod 700 /tmp/pi-cam-deploy"
@@ -165,8 +246,9 @@ if [ "$UNAUTH_STATUS" != "401" ]; then
   exit 1
 fi
 
+USER_LIST="$(awk '!/^#/ && /=/ { idx = index($0, "="); printf "%s ", substr($0, 1, idx - 1) }' "$CRED_FILE")"
 echo
 echo "部署完成"
 echo "  地址: http://${ADDRESS}:8080/"
-echo "  用户名: ${USERNAME}（密码保存在 ${CRED_FILE}）"
-echo "  RTSP: rtsp://${ADDRESS}:8554/cam（用户名 viewer，同一密码）"
+echo "  用户: ${USER_LIST}（密码见 ${CRED_FILE}，每行 用户名=密码）"
+echo "  RTSP: rtsp://${ADDRESS}:8554/cam（用户名和密码同相应用户）"

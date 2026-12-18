@@ -17,7 +17,10 @@ const (
 	defaultSessionTTL = 168 * time.Hour
 )
 
-var cameraIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var (
+	cameraIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+)
 
 // Duration wraps time.Duration so YAML strings such as "168h" can be decoded.
 type Duration struct {
@@ -37,6 +40,12 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// User is a local login account. All users share the same permissions.
+type User struct {
+	Username     string `yaml:"username"`
+	PasswordHash string `yaml:"password_hash"`
+}
+
 type Camera struct {
 	ID      string `yaml:"id"`
 	Name    string `yaml:"name"`
@@ -53,12 +62,11 @@ type Upstream struct {
 }
 
 type Config struct {
-	Listen       string   `yaml:"listen"`
-	Username     string   `yaml:"username"`
-	PasswordHash string   `yaml:"password_hash"`
-	SessionTTL   Duration `yaml:"session_ttl"`
-	Cameras      []Camera `yaml:"cameras"`
-	Upstream     Upstream `yaml:"upstream"`
+	Listen     string   `yaml:"listen"`
+	SessionTTL Duration `yaml:"session_ttl"`
+	Users      []User   `yaml:"users"`
+	Cameras    []Camera `yaml:"cameras"`
+	Upstream   Upstream `yaml:"upstream"`
 }
 
 func defaults() Config {
@@ -100,27 +108,42 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Listen) == "" {
 		return errors.New("listen must not be empty")
 	}
-	if strings.TrimSpace(c.Username) == "" {
-		return errors.New("username must not be empty")
-	}
-	if strings.TrimSpace(c.PasswordHash) == "" {
-		return errors.New("password_hash must not be empty")
-	}
 	if c.SessionTTL.Duration <= 0 {
 		return errors.New("session_ttl must be positive")
+	}
+	if len(c.Users) == 0 {
+		return errors.New("at least one user is required")
+	}
+	seenUsers := make(map[string]struct{}, len(c.Users))
+	for i := range c.Users {
+		user := &c.Users[i]
+		user.Username = strings.TrimSpace(user.Username)
+		if user.Username == "" {
+			return fmt.Errorf("users[%d].username must not be empty", i)
+		}
+		if !usernamePattern.MatchString(user.Username) {
+			return fmt.Errorf("users[%d].username %q must match %s", i, user.Username, usernamePattern.String())
+		}
+		if strings.TrimSpace(user.PasswordHash) == "" {
+			return fmt.Errorf("users[%d].password_hash must not be empty", i)
+		}
+		if _, dup := seenUsers[user.Username]; dup {
+			return fmt.Errorf("duplicate username %q", user.Username)
+		}
+		seenUsers[user.Username] = struct{}{}
 	}
 	if len(c.Cameras) == 0 {
 		return errors.New("at least one camera is required")
 	}
-	seen := make(map[string]struct{}, len(c.Cameras))
+	seenCameras := make(map[string]struct{}, len(c.Cameras))
 	for i, cam := range c.Cameras {
 		if !cameraIDPattern.MatchString(cam.ID) {
 			return fmt.Errorf("cameras[%d].id %q must match %s", i, cam.ID, cameraIDPattern.String())
 		}
-		if _, dup := seen[cam.ID]; dup {
+		if _, dup := seenCameras[cam.ID]; dup {
 			return fmt.Errorf("duplicate camera id %q", cam.ID)
 		}
-		seen[cam.ID] = struct{}{}
+		seenCameras[cam.ID] = struct{}{}
 		if strings.TrimSpace(cam.Name) == "" {
 			c.Cameras[i].Name = cam.ID
 		}

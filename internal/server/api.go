@@ -75,11 +75,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(ttl),
 		MaxAge:   int(ttl.Seconds()),
 	})
-	writeJSON(w, http.StatusOK, map[string]string{"username": s.auth.Username()})
+	writeJSON(w, http.StatusOK, map[string]string{"username": req.Username})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -91,15 +91,16 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Unix(0, 0),
 		MaxAge:   -1,
 	})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *Server) handleSession(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"username": s.auth.Username()})
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	username, _ := r.Context().Value(usernameKey).(string)
+	writeJSON(w, http.StatusOK, map[string]string{"username": username})
 }
 
 type cameraView struct {

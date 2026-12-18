@@ -2,7 +2,6 @@ package auth
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"sync"
@@ -40,31 +39,36 @@ type failureState struct {
 	blockedUntil time.Time
 }
 
-// Manager verifies credentials, issues in-memory sessions and throttles failed logins.
+type session struct {
+	username string
+	expires  time.Time
+}
+
+// Manager verifies credentials for a set of equally privileged users, issues
+// in-memory sessions and throttles failed logins per client IP.
 type Manager struct {
-	username     string
-	passwordHash string
-	ttl          time.Duration
-	now          func() time.Time
+	users map[string]string
+	ttl   time.Duration
+	now   func() time.Time
 
 	mu       sync.Mutex
-	sessions map[string]time.Time
+	sessions map[string]session
 	failures map[string]*failureState
 }
 
-func New(username, passwordHash string, ttl time.Duration) *Manager {
-	return &Manager{
-		username:     username,
-		passwordHash: passwordHash,
-		ttl:          ttl,
-		now:          time.Now,
-		sessions:     make(map[string]time.Time),
-		failures:     make(map[string]*failureState),
+// New creates a Manager from a username -> bcrypt hash map.
+func New(users map[string]string, ttl time.Duration) *Manager {
+	copied := make(map[string]string, len(users))
+	for username, hash := range users {
+		copied[username] = hash
 	}
-}
-
-func (m *Manager) Username() string {
-	return m.username
+	return &Manager{
+		users:    copied,
+		ttl:      ttl,
+		now:      time.Now,
+		sessions: make(map[string]session),
+		failures: make(map[string]*failureState),
+	}
 }
 
 // Login validates credentials for the given client IP. When retryAfter is positive the
@@ -77,15 +81,18 @@ func (m *Manager) Login(ip, username, password string) (token string, ok bool, r
 		m.mu.Unlock()
 		return "", false, remaining
 	}
+	hash, exists := m.users[username]
 	m.mu.Unlock()
 
-	userOK := subtle.ConstantTimeCompare([]byte(username), []byte(m.username)) == 1
-	passOK := bcrypt.CompareHashAndPassword([]byte(m.passwordHash), []byte(password)) == nil
+	passOK := false
+	if exists {
+		passOK = bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if !userOK || !passOK {
+	if !exists || !passOK {
 		m.recordFailure(ip, now)
 		return "", false, 0
 	}
@@ -96,7 +103,7 @@ func (m *Manager) Login(ip, username, password string) (token string, ok bool, r
 	if err != nil {
 		return "", false, 0
 	}
-	m.sessions[token] = now.Add(m.ttl)
+	m.sessions[token] = session{username: username, expires: now.Add(m.ttl)}
 	return token, true, 0
 }
 
@@ -131,22 +138,23 @@ func (m *Manager) recordFailure(ip string, now time.Time) {
 	}
 }
 
-func (m *Manager) Validate(token string) bool {
+// Validate checks a session token and returns the username bound to it.
+func (m *Manager) Validate(token string) (string, bool) {
 	if token == "" {
-		return false
+		return "", false
 	}
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	expires, exists := m.sessions[token]
+	current, exists := m.sessions[token]
 	if !exists {
-		return false
+		return "", false
 	}
-	if !now.Before(expires) {
+	if !now.Before(current.expires) {
 		delete(m.sessions, token)
-		return false
+		return "", false
 	}
-	return true
+	return current.username, true
 }
 
 func (m *Manager) Logout(token string) {
@@ -156,8 +164,8 @@ func (m *Manager) Logout(token string) {
 }
 
 func (m *Manager) pruneLocked(now time.Time) {
-	for token, expires := range m.sessions {
-		if !now.Before(expires) {
+	for token, current := range m.sessions {
+		if !now.Before(current.expires) {
 			delete(m.sessions, token)
 		}
 	}
