@@ -28,6 +28,11 @@ DEPLOY_DIR="out/deploy"
 CRED_FILE="${DEPLOY_DIR}/credentials.txt"
 mkdir -p "$DEPLOY_DIR/rendered"
 
+command -v upx >/dev/null 2>&1 || {
+  echo "未找到 upx，请先安装（例如 brew install upx）" >&2
+  exit 1
+}
+
 echo "==> 检查 SSH 连接"
 remote true
 
@@ -39,7 +44,21 @@ if [ ! -f "${DEPLOY_DIR}/checksums.sha256" ]; then
   curl -fsSL --retry 3 -o "${DEPLOY_DIR}/checksums.sha256" "${MEDIAMTX_BASE}/checksums.sha256"
 fi
 (cd "$DEPLOY_DIR" && grep "${MEDIAMTX_ASSET}\$" checksums.sha256 | shasum -a 256 -c -)
-tar -xzf "${DEPLOY_DIR}/${MEDIAMTX_ASSET}" -C "$DEPLOY_DIR" mediamtx
+RAW_MEDIAMTX="${DEPLOY_DIR}/mediamtx.raw"
+PACKED_MEDIAMTX="${DEPLOY_DIR}/mediamtx"
+if [ ! -f "$RAW_MEDIAMTX" ]; then
+  rm -rf "${DEPLOY_DIR}/mtx-extract"
+  mkdir -p "${DEPLOY_DIR}/mtx-extract"
+  tar -xzf "${DEPLOY_DIR}/${MEDIAMTX_ASSET}" -C "${DEPLOY_DIR}/mtx-extract" mediamtx
+  mv "${DEPLOY_DIR}/mtx-extract/mediamtx" "$RAW_MEDIAMTX"
+  rmdir "${DEPLOY_DIR}/mtx-extract"
+fi
+if ! upx -t -q "$PACKED_MEDIAMTX" >/dev/null 2>&1 || [ "$RAW_MEDIAMTX" -nt "$PACKED_MEDIAMTX" ]; then
+  echo "==> UPX 压缩 MediaMTX"
+  cp "$RAW_MEDIAMTX" "$PACKED_MEDIAMTX"
+  upx --best --lzma -q "$PACKED_MEDIAMTX"
+fi
+upx -t -q "$PACKED_MEDIAMTX" >/dev/null
 
 echo "==> 构建 pi-cam（前端 + 本机/arm64 二进制）"
 make build

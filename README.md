@@ -89,11 +89,13 @@ MediaMTX 的 RTMP、SRT、MoQ、metrics、pprof、playback、录像均关闭。
 ## 开发与测试
 
 ```sh
-make build      # 前端 + 本机二进制 + linux/arm64 二进制
+make build      # 前端 + 本机二进制 + linux/arm64 二进制（-s -w 去符号后 UPX 压缩）
 make test       # 构建前端后运行 go test ./...
 make vet
 make verify     # test + vet + build
 ```
+
+需要本机已安装 `upx`（`brew install upx`）。`pi-cam` 的 linux/arm64 产物构建时带 `-ldflags="-s -w"`，随后用 `upx --best --lzma` 压缩；MediaMTX 首次部署时解压到 `out/deploy/mediamtx.raw` 并压缩为 `out/deploy/mediamtx` 缓存，后续部署如果 raw 未变化则直接复用。压缩结果会在上传前用 `upx -t` 校验。
 
 前端开发可运行 `cd web && pnpm dev`，默认把 `/api` 与 `/cam` 代理到 `http://192.168.8.221:8080`，可用 `VITE_DEV_TARGET` 覆盖。
 
@@ -103,5 +105,6 @@ make verify     # test + vet + build
 - 部署后：WebRTC 播放 1920×1080、30 fps、约 4 Mbps，往返延迟个位数毫秒；HLS 降级可播放；RTSP `viewer` 认证通过、无认证 401。
 - 性能：2 路 WebRTC 观看时 `mediamtx` + `mtxrpicam` + `pi-cam` 合计约 0.37 个核（整机 4 核约 9%），常驻内存合计约 96 MB，温度约 41°C。
 - 供电仍有 `Undervoltage detected!` 记录，长期运行前建议更换足额 5V/3A 电源。
+- UPX 压缩：`pi-cam` 11.7 MB → 去符号 8.3 MB → UPX 2.4 MB（29%）；`mediamtx` 66.9 MB → UPX 24.7 MB（37%）；目标机两个二进制合计约 27 MB（原 78.6 MB）。UPX 版本启动时会自解压，MediaMTX 从启动到画面就绪约 2.4 秒，常驻内存与未压缩版本基本一致。
 
 更多运维与排错见 [docs/operations.md](docs/operations.md)。

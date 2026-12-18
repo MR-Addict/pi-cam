@@ -4,8 +4,8 @@
 
 | 内容 | 路径 | 权限 |
 | --- | --- | --- |
-| pi-cam 二进制 | `/usr/local/bin/pi-cam` | `root:root 0755` |
-| MediaMTX 二进制 | `/usr/local/bin/mediamtx` | `root:root 0755` |
+| pi-cam 二进制 | `/usr/local/bin/pi-cam` | `root:root 0755`，`-s -w` + UPX |
+| MediaMTX 二进制 | `/usr/local/bin/mediamtx` | `root:root 0755`，UPX |
 | pi-cam 配置 | `/etc/pi-cam/config.yaml` | `root:pi-cam 0640` |
 | MediaMTX 配置 | `/etc/mediamtx/mediamtx.yml` | `root:mediamtx 0640` |
 | systemd 单元 | `/etc/systemd/system/pi-cam.service`、`mediamtx.service` | `root:root 0644` |
@@ -75,6 +75,7 @@ PI_CAM_PASSWORD='新密码' ./deploy/install.sh rpi
 
 ## 已知事项
 
+- 两个二进制均使用 UPX 压缩，启动时自解压会带来少量启动耗时（MediaMTX 约 2.4 秒就绪），运行期 RSS 与未压缩版本基本一致；本机构建/部署需要安装 `upx`。
 - 明文 HTTP，按设计不提供 HTTPS。
 - 无音频、无录像、无多摄像头网格；数据模型和路由已按后续扩展预留。
 - 供电不足会在 `dmesg` 留下 `Undervoltage detected!`，可能导致摄像头掉线或降频，建议使用足额 5V/3A 电源。
