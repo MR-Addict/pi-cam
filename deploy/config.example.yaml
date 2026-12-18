@@ -1,14 +1,18 @@
-# 由 deploy/install.sh 填充 users 后安装到 /etc/pi-cam/config.yaml。
+# 由 deploy/install.sh 填充 users 和 HomeKit 配对码后安装到 /etc/pi-cam/config.yaml。
 
 listen: ":8080"
-session_ttl: 168h
+session_ttl: 720h
+
+homekit:
+  enabled: true
+  pin: "__HOMEKIT_PIN__"
 
 users:
 __PI_CAM_USERS__
 
 cameras:
-  - id: cam
-    name: 摄像头
+  - id: rpi_cam
+    name: 树莓派摄像头
     width: 1920
     height: 1080
     fps: 30

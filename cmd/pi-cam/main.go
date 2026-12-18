@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/MR-Addict/pi-cam/internal/auth"
 	"github.com/MR-Addict/pi-cam/internal/camera"
 	"github.com/MR-Addict/pi-cam/internal/config"
+	"github.com/MR-Addict/pi-cam/internal/homekit"
 	"github.com/MR-Addict/pi-cam/internal/server"
 	"github.com/MR-Addict/pi-cam/internal/webui"
 )
@@ -59,26 +61,30 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		signals := make(chan os.Signal, 1)
-		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-		sig := <-signals
-		log.Printf("received %s, shutting down", sig)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(ctx); err != nil {
-			log.Printf("shutdown: %v", err)
-		}
-	}()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	var services sync.WaitGroup
+	if cfg.HomeKit.Enabled {
+		services.Go(func() {
+			if err := homekit.Run(ctx, cfg.Cameras[0], cfg.HomeKit.PIN); err != nil && ctx.Err() == nil {
+				log.Printf("HomeKit: %v", err)
+			}
+		})
+	}
 
 	log.Printf("pi-cam listening on %s", cfg.Listen)
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("listen: %v", err)
+	services.Go(func() {
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("listen: %v", err)
+		}
+	})
+	<-ctx.Done()
+	shutdown, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdown); err != nil {
+		log.Printf("shutdown: %v", err)
 	}
-	<-shutdownDone
+	services.Wait()
 }
 
 func runHashPassword(r io.Reader, w io.Writer) error {

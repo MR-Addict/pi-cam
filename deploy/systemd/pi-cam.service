@@ -1,5 +1,5 @@
 [Unit]
-Description=pi-cam web monitor
+Description=pi-cam Web and HomeKit camera
 Wants=network-online.target
 After=network-online.target mediamtx.service
 
@@ -7,6 +7,8 @@ After=network-online.target mediamtx.service
 Type=simple
 User=pi-cam
 Group=pi-cam
+StateDirectory=pi-cam
+StateDirectoryMode=0700
 ExecStart=/usr/local/bin/pi-cam -config /etc/pi-cam/config.yaml
 Restart=always
 RestartSec=2

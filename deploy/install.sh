@@ -2,8 +2,6 @@
 # Build pi-cam, install it with MediaMTX and both systemd units on the Raspberry Pi.
 # Usage: ./deploy/install.sh [ssh-host]
 # Optional env:
-#   PI_CAM_USER=admin          web login username
-#   PI_CAM_PASSWORD=...        reuse/set a password (otherwise generated once and stored in out/deploy/credentials.txt)
 #   PI_CAM_SSH_OPTS="-o ..."   extra ssh/scp options, e.g. "-o HostName=192.168.8.221"
 set -euo pipefail
 
@@ -26,7 +24,9 @@ MEDIAMTX_BASE="https://github.com/bluenviron/mediamtx/releases/download/${MEDIAM
 
 DEPLOY_DIR="out/deploy"
 CRED_FILE="${DEPLOY_DIR}/credentials.txt"
+PIN_FILE="${DEPLOY_DIR}/homekit-pin.txt"
 mkdir -p "$DEPLOY_DIR/rendered"
+chmod 700 "$DEPLOY_DIR/rendered"
 
 command -v upx >/dev/null 2>&1 || {
   echo "未找到 upx，请先安装（例如 brew install upx）" >&2
@@ -69,6 +69,7 @@ if [ -z "$ADDRESS" ]; then
   exit 1
 fi
 
+umask 077
 # credentials.txt: one user per line, "username=password"; '#' comments are ignored.
 if [ ! -f "$CRED_FILE" ]; then
   if remote "test -f /etc/pi-cam/config.yaml"; then
@@ -76,15 +77,36 @@ if [ ! -f "$CRED_FILE" ]; then
     exit 1
   fi
   GENERATED_PASSWORD="$(openssl rand -base64 24 | tr '+/' '-_' | tr -d '=' | cut -c1-20)"
-  umask 077
   {
     echo "# 每行一个用户：用户名=密码；修改后重新运行 deploy/install.sh 生效。"
     printf 'admin=%s\n' "$GENERATED_PASSWORD"
   } >"$CRED_FILE"
-  umask 022
   unset GENERATED_PASSWORD
 fi
-chmod 600 "$CRED_FILE" 2>/dev/null || true
+chmod 600 "$CRED_FILE"
+
+valid_pin() {
+  # HAP forbids repeated digits and the two eight-digit sequences.
+  [[ "$1" =~ ^[0-9]{8}$ && "$1" != 12345678 && "$1" != 87654321 && -n "${1//${1:0:1}/}" ]]
+}
+
+HOMEKIT_ENABLED="$(awk '/^homekit:/{hk=1; next} /^[^[:space:]]/{hk=0} hk && $1 == "enabled:" {print $2; exit}' deploy/config.example.yaml)"
+pin=''
+case "$HOMEKIT_ENABLED" in
+  true)
+    if [ ! -f "$PIN_FILE" ]; then
+      while ! valid_pin "$pin"; do
+        pin="$(openssl rand -hex 32 | tr -d 'a-f' | cut -c1-8)"
+      done
+      printf '%s\n' "$pin" >"$PIN_FILE"
+    fi
+    chmod 600 "$PIN_FILE"
+    pin="$(<"$PIN_FILE")"
+    valid_pin "$pin" || { echo "${PIN_FILE} 中的 HomeKit 配对码无效" >&2; exit 1; }
+    ;;
+  false) ;;
+  *) echo "homekit.enabled 必须为 true 或 false" >&2; exit 1 ;;
+esac
 
 echo "==> 渲染配置"
 SEEN_USERS="${DEPLOY_DIR}/rendered/users.names"
@@ -123,7 +145,7 @@ while IFS= read -r cred_line || [ -n "$cred_line" ]; do
   pi_hash="$(printf '%s' "$cred_pass" | out/pi-cam hash-password)"
   mtx_hash="sha256:$(printf '%s' "$cred_pass" | openssl dgst -sha256 -binary | openssl base64)"
   printf '  - username: "%s"\n    password_hash: "%s"\n' "$cred_user" "$pi_hash" >>"$PI_CAM_USERS_YAML"
-  printf '  - user: "%s"\n    pass: "%s"\n    ips: []\n    permissions:\n      - action: read\n        path: cam\n' "$cred_user" "$mtx_hash" >>"$MTX_USERS_YAML"
+  printf '  - user: "%s"\n    pass: "%s"\n    ips: []\n    permissions:\n      - action: read\n        path: rpi_cam\n' "$cred_user" "$mtx_hash" >>"$MTX_USERS_YAML"
 done <"$CRED_FILE"
 if [ ! -s "$SEEN_USERS" ]; then
   echo "${CRED_FILE} 中至少需要一个用户" >&2
@@ -131,15 +153,16 @@ if [ ! -s "$SEEN_USERS" ]; then
 fi
 unset cred_line cred_user cred_pass pi_hash mtx_hash
 
-awk -v repl="$PI_CAM_USERS_YAML" '
+printf '%s\n' "$pin" | awk -v repl="$PI_CAM_USERS_YAML" '
+  NR == 1 { pin = $0; next }
   $0 == "__PI_CAM_USERS__" { while ((getline line < repl) > 0) print line; close(repl); next }
-  { print }
-' deploy/config.example.yaml >"${DEPLOY_DIR}/rendered/pi-cam.yaml"
+  { sub(/__HOMEKIT_PIN__/, pin); print }
+' - deploy/config.example.yaml >"${DEPLOY_DIR}/rendered/pi-cam.yaml"
 awk -v repl="$MTX_USERS_YAML" '
   $0 == "__MEDIAMTX_USERS__" { while ((getline line < repl) > 0) print line; close(repl); next }
   { print }
 ' deploy/mediamtx.example.yml >"${DEPLOY_DIR}/rendered/mediamtx.yml"
-if grep -Eq '__PI_CAM_USERS__|__MEDIAMTX_USERS__' "${DEPLOY_DIR}/rendered/pi-cam.yaml" "${DEPLOY_DIR}/rendered/mediamtx.yml"; then
+if grep -Eq '__PI_CAM_USERS__|__MEDIAMTX_USERS__|__HOMEKIT_PIN__' "${DEPLOY_DIR}/rendered/pi-cam.yaml" "${DEPLOY_DIR}/rendered/mediamtx.yml"; then
   echo "配置模板占位符替换失败" >&2
   exit 1
 fi
@@ -153,10 +176,16 @@ remote "rm -rf /tmp/pi-cam-deploy && mkdir -p /tmp/pi-cam-deploy && chmod 700 /t
 "${SCP_CMD[@]}" deploy/systemd/pi-cam.service deploy/systemd/mediamtx.service "${HOST}:/tmp/pi-cam-deploy/"
 
 echo "==> 安装并启动 systemd 服务"
-remote 'bash -s' <<'REMOTE'
+remote "bash -s -- ${HOMEKIT_ENABLED}" <<'REMOTE'
 set -euo pipefail
 DEPLOY=/tmp/pi-cam-deploy
 SUDO=sudo
+
+if [ "$1" = true ] && ! command -v ffmpeg >/dev/null; then
+  echo "==> 安装 HomeKit 快照和预览流依赖 FFmpeg"
+  $SUDO apt-get update
+  $SUDO apt-get install -y --no-install-recommends ffmpeg
+fi
 
 for account in mediamtx pi-cam; do
   if ! id -u "$account" >/dev/null 2>&1; then
@@ -201,10 +230,24 @@ if [ "$UNAUTH_STATUS" != "401" ]; then
   echo "未登录访问 /api/cameras 返回 ${UNAUTH_STATUS}，预期 401" >&2
   exit 1
 fi
+if [ "$HOMEKIT_ENABLED" = true ]; then
+  STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 -X POST "http://${ADDRESS}:51826/resource")"
+  if [ "$STATUS" != "401" ]; then
+    echo "未配对访问 HomeKit 快照返回 ${STATUS}，预期 401" >&2
+    exit 1
+  fi
+fi
 
 USER_LIST="$(awk '!/^#/ && /=/ { idx = index($0, "="); printf "%s ", substr($0, 1, idx - 1) }' "$CRED_FILE")"
 echo
 echo "部署完成"
 echo "  地址: http://${ADDRESS}:8080/"
 echo "  用户: ${USER_LIST}（密码见 ${CRED_FILE}，每行 用户名=密码）"
-echo "  RTSP: rtsp://${ADDRESS}:8554/cam（用户名和密码同相应用户）"
+echo "  RTSP: rtsp://${ADDRESS}:8554/rpi_cam（用户名和密码同相应用户）"
+if [ "$HOMEKIT_ENABLED" = true ]; then
+  if [ -t 1 ]; then
+    echo "  HomeKit 配对码: ${pin:0:3}-${pin:3:2}-${pin:5}"
+  else
+    echo "  HomeKit 配对码见 ${PIN_FILE}"
+  fi
+fi

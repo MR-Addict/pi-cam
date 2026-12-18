@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => {
     server: {
       proxy: {
         '/api': devTarget,
-        '/cam': devTarget,
+        '/rpi_cam': devTarget,
       },
     },
   };

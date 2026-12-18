@@ -9,12 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brutella/hap"
 	"gopkg.in/yaml.v3"
 )
 
 const (
 	defaultListen     = ":8080"
-	defaultSessionTTL = 168 * time.Hour
+	defaultSessionTTL = 30 * 24 * time.Hour
 )
 
 var (
@@ -22,7 +23,7 @@ var (
 	usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
-// Duration wraps time.Duration so YAML strings such as "168h" can be decoded.
+// Duration wraps time.Duration so YAML strings such as "720h" can be decoded.
 type Duration struct {
 	time.Duration
 }
@@ -61,9 +62,15 @@ type Upstream struct {
 	API    string `yaml:"api"`
 }
 
+type HomeKit struct {
+	Enabled bool   `yaml:"enabled"`
+	PIN     string `yaml:"pin"`
+}
+
 type Config struct {
 	Listen     string   `yaml:"listen"`
 	SessionTTL Duration `yaml:"session_ttl"`
+	HomeKit    HomeKit  `yaml:"homekit"`
 	Users      []User   `yaml:"users"`
 	Cameras    []Camera `yaml:"cameras"`
 	Upstream   Upstream `yaml:"upstream"`
@@ -74,8 +81,8 @@ func defaults() Config {
 		Listen:     defaultListen,
 		SessionTTL: Duration{Duration: defaultSessionTTL},
 		Cameras: []Camera{{
-			ID:      "cam",
-			Name:    "摄像头",
+			ID:      "rpi_cam",
+			Name:    "树莓派摄像头",
 			Width:   1920,
 			Height:  1080,
 			FPS:     30,
@@ -134,6 +141,16 @@ func (c *Config) Validate() error {
 	}
 	if len(c.Cameras) == 0 {
 		return errors.New("at least one camera is required")
+	}
+	if c.HomeKit.Enabled {
+		pin := c.HomeKit.PIN
+		if len(pin) != 8 || strings.Trim(pin, "0123456789") != "" || hap.InvalidPins[pin] {
+			return errors.New("homekit.pin must be a valid 8-digit pairing code")
+		}
+		cam := c.Cameras[0]
+		if cam.Width < 1 || cam.Width > 1920 || cam.Height < 1 || cam.Height > 1080 || cam.FPS < 1 || cam.FPS > 30 {
+			return errors.New("HomeKit requires a valid camera resolution and frame rate up to 1920x1080@30")
+		}
 	}
 	seenCameras := make(map[string]struct{}, len(c.Cameras))
 	for i, cam := range c.Cameras {

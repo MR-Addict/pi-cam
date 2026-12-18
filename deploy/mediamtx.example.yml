@@ -11,13 +11,17 @@ udpMaxPayloadSize: 1452
 
 authMethod: internal
 authInternalUsers:
-  # 本机回环免密只读，供 pi-cam 反代与状态查询。
+  # 本机回环访问主流和 HomeKit 按需生成的预览流。
   - user: any
     pass:
     ips: ["127.0.0.1/32", "::1/128"]
     permissions:
       - action: read
-        path: cam
+        path: rpi_cam
+      - action: read
+        path: '~^rpi_cam_(1280x720_15|640x360_30|320x240_15)$'
+      - action: publish
+        path: '~^rpi_cam_(1280x720_15|640x360_30|320x240_15)$'
       - action: api
         path:
 __MEDIAMTX_USERS__
@@ -65,7 +69,7 @@ srt: false
 moq: false
 
 paths:
-  cam:
+  rpi_cam:
     source: rpiCamera
     rpiCameraCamID: 0
     rpiCameraWidth: 1920
@@ -75,5 +79,16 @@ paths:
     rpiCameraBitrate: 4000000
     rpiCameraIDRPeriod: 30
     rpiCameraH264Profile: baseline
-    rpiCameraH264Level: "4.1"
+    rpiCameraH264Level: "4.0"
     rpiCameraDenoise: "off"
+
+  # 相同分辨率的 HomeKit 会话共用一路转码，G1/G2/G3 为宽、高、帧率。
+  '~^rpi_cam_(1280|640|320)x(720|360|240)_(15|30)$':
+    runOnDemand: >-
+      ffmpeg -nostdin -loglevel error -rtsp_transport tcp -analyzeduration 100000
+      -threads 3 -i rtsp://127.0.0.1:8554/rpi_cam -an
+      -vf fps=$G3,scale=$G1:$G2:flags=fast_bilinear:force_original_aspect_ratio=decrease,pad=$G1:$G2:-1:-1,setsar=1
+      -c:v libx264 -preset ultrafast -tune zerolatency -profile:v main -coder cabac -level:v 3.1
+      -g $G3 -b:v 900k -maxrate 1000k -bufsize 900k
+      -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/$MTX_PATH
+    runOnDemandCloseAfter: 3s
