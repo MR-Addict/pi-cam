@@ -1,0 +1,26 @@
+[Unit]
+Description=pi-cam web monitor
+Wants=network-online.target
+After=network-online.target mediamtx.service
+
+[Service]
+Type=simple
+User=pi-cam
+Group=pi-cam
+ExecStart=/usr/local/bin/pi-cam -config /etc/pi-cam/config.yaml
+Restart=always
+RestartSec=2
+TimeoutStopSec=10s
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

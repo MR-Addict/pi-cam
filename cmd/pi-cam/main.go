@@ -1,0 +1,95 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/MR-Addict/pi-cam/internal/auth"
+	"github.com/MR-Addict/pi-cam/internal/camera"
+	"github.com/MR-Addict/pi-cam/internal/config"
+	"github.com/MR-Addict/pi-cam/internal/server"
+	"github.com/MR-Addict/pi-cam/internal/webui"
+)
+
+func main() {
+	log.SetFlags(log.LstdFlags)
+
+	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
+		if err := runHashPassword(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "hash-password:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	flags := flag.NewFlagSet("pi-cam", flag.ExitOnError)
+	configPath := flags.String("config", "/etc/pi-cam/config.yaml", "path to configuration file")
+	_ = flags.Parse(os.Args[1:])
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	authManager := auth.New(cfg.Username, cfg.PasswordHash, cfg.SessionTTL.Duration)
+	mtxClient := camera.NewClient(cfg.Upstream.API)
+	web, err := server.New(cfg, authManager, mtxClient, webui.FS())
+	if err != nil {
+		log.Fatalf("init server: %v", err)
+	}
+
+	httpServer := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           web.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+		sig := <-signals
+		log.Printf("received %s, shutting down", sig)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(ctx); err != nil {
+			log.Printf("shutdown: %v", err)
+		}
+	}()
+
+	log.Printf("pi-cam listening on %s", cfg.Listen)
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("listen: %v", err)
+	}
+	<-shutdownDone
+}
+
+func runHashPassword(r io.Reader, w io.Writer) error {
+	raw, err := io.ReadAll(io.LimitReader(r, 1024))
+	if err != nil {
+		return err
+	}
+	password := strings.TrimRight(string(raw), "\r\n")
+	if password == "" {
+		return errors.New("password must not be empty")
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, hash)
+	return err
+}

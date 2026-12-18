@@ -1,0 +1,139 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	defaultListen     = ":8080"
+	defaultSessionTTL = 168 * time.Hour
+)
+
+var cameraIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// Duration wraps time.Duration so YAML strings such as "168h" can be decoded.
+type Duration struct {
+	time.Duration
+}
+
+func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
+	var raw string
+	if err := value.Decode(&raw); err != nil {
+		return fmt.Errorf("session_ttl must be a duration string: %w", err)
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return fmt.Errorf("invalid session_ttl %q: %w", raw, err)
+	}
+	d.Duration = parsed
+	return nil
+}
+
+type Camera struct {
+	ID      string `yaml:"id"`
+	Name    string `yaml:"name"`
+	Width   int    `yaml:"width"`
+	Height  int    `yaml:"height"`
+	FPS     int    `yaml:"fps"`
+	Bitrate int    `yaml:"bitrate"`
+}
+
+type Upstream struct {
+	WebRTC string `yaml:"webrtc"`
+	HLS    string `yaml:"hls"`
+	API    string `yaml:"api"`
+}
+
+type Config struct {
+	Listen       string   `yaml:"listen"`
+	Username     string   `yaml:"username"`
+	PasswordHash string   `yaml:"password_hash"`
+	SessionTTL   Duration `yaml:"session_ttl"`
+	Cameras      []Camera `yaml:"cameras"`
+	Upstream     Upstream `yaml:"upstream"`
+}
+
+func defaults() Config {
+	return Config{
+		Listen:     defaultListen,
+		SessionTTL: Duration{Duration: defaultSessionTTL},
+		Cameras: []Camera{{
+			ID:      "cam",
+			Name:    "摄像头",
+			Width:   1920,
+			Height:  1080,
+			FPS:     30,
+			Bitrate: 4000000,
+		}},
+		Upstream: Upstream{
+			WebRTC: "http://127.0.0.1:8889",
+			HLS:    "http://127.0.0.1:8888",
+			API:    "http://127.0.0.1:9997",
+		},
+	}
+}
+
+func Load(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	cfg := defaults()
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (c *Config) Validate() error {
+	if strings.TrimSpace(c.Listen) == "" {
+		return errors.New("listen must not be empty")
+	}
+	if strings.TrimSpace(c.Username) == "" {
+		return errors.New("username must not be empty")
+	}
+	if strings.TrimSpace(c.PasswordHash) == "" {
+		return errors.New("password_hash must not be empty")
+	}
+	if c.SessionTTL.Duration <= 0 {
+		return errors.New("session_ttl must be positive")
+	}
+	if len(c.Cameras) == 0 {
+		return errors.New("at least one camera is required")
+	}
+	seen := make(map[string]struct{}, len(c.Cameras))
+	for i, cam := range c.Cameras {
+		if !cameraIDPattern.MatchString(cam.ID) {
+			return fmt.Errorf("cameras[%d].id %q must match %s", i, cam.ID, cameraIDPattern.String())
+		}
+		if _, dup := seen[cam.ID]; dup {
+			return fmt.Errorf("duplicate camera id %q", cam.ID)
+		}
+		seen[cam.ID] = struct{}{}
+		if strings.TrimSpace(cam.Name) == "" {
+			c.Cameras[i].Name = cam.ID
+		}
+	}
+	for name, target := range map[string]string{
+		"upstream.webrtc": c.Upstream.WebRTC,
+		"upstream.hls":    c.Upstream.HLS,
+		"upstream.api":    c.Upstream.API,
+	} {
+		u, err := url.Parse(target)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("%s must be an absolute URL", name)
+		}
+	}
+	return nil
+}

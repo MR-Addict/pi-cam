@@ -1,0 +1,88 @@
+# MediaMTX configuration for pi-cam (example).
+# deploy/install.sh fills in the password hash and installs /etc/mediamtx/mediamtx.yml.
+# Only the RTSP read port, WebRTC ICE UDP port and the pi-cam loopback are exposed.
+
+logLevel: info
+logDestinations: [stdout]
+logStructured: false
+
+readTimeout: 10s
+writeTimeout: 10s
+writeQueueSize: 512
+udpMaxPayloadSize: 1452
+
+authMethod: internal
+authInternalUsers:
+  # Localhost is trusted: pi-cam proxies WHEP/HLS and reads the control API from 127.0.0.1.
+  - user: any
+    pass:
+    ips: ["127.0.0.1/32", "::1/128"]
+    permissions:
+      - action: read
+        path: cam
+      - action: api
+        path:
+  # Remote RTSP readers (VLC, ffplay, recorders) authenticate with this account.
+  - user: viewer
+    pass: "__MEDIAMTX_PASSWORD_HASH__"
+    ips: []
+    permissions:
+      - action: read
+        path: cam
+
+# Control API is loopback-only and used by pi-cam for online status and reader counts.
+api: true
+apiAddress: 127.0.0.1:9997
+metrics: false
+pprof: false
+playback: false
+
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: :8554
+rtspAuthMethods: [basic]
+
+rtmp: false
+
+hls: true
+hlsAddress: 127.0.0.1:8888
+hlsEncryption: false
+hlsAllowOrigins: ["*"]
+hlsAlwaysRemux: false
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50M
+hlsDirectory: ""
+hlsMuxerCloseAfter: 60s
+
+webrtc: true
+webrtcAddress: 127.0.0.1:8889
+webrtcEncryption: false
+webrtcAllowOrigins: ["*"]
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: ""
+webrtcIPsFromInterfaces: true
+webrtcAdditionalHosts: []
+webrtcSTUNGatherTimeout: 5s
+webrtcHandshakeTimeout: 10s
+webrtcTrackGatherTimeout: 2s
+
+srt: false
+moq: false
+
+paths:
+  cam:
+    source: rpiCamera
+    rpiCameraCamID: 0
+    rpiCameraWidth: 1920
+    rpiCameraHeight: 1080
+    rpiCameraFPS: 30
+    rpiCameraCodec: hardwareH264
+    rpiCameraBitrate: 4000000
+    rpiCameraIDRPeriod: 30
+    rpiCameraH264Profile: baseline
+    rpiCameraH264Level: "4.1"
+    rpiCameraDenoise: "off"
